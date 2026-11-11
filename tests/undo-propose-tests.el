@@ -1,14 +1,24 @@
 ;;; undo-propose-tests.el --- Tests for undo-propose  -*- lexical-binding: t -*-
 
 (require 'ert)
+(require 'cl-lib)
 (require 'undo-propose)
 
 ;;; Code:
 
 ;;; Helpers
 
+(defmacro with-silent-messages (&rest body)
+  "Run BODY with `message' bound to a no-op.
+Batch runs then print ERT results only, without the status
+messages of the commands under test."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'message) #'ignore))
+     ,@body))
+
 (defmacro with-undoable-temp-buffer (&rest body)
   "Like `with-temp-buffer', but doesn't disable `undo'.
+Messages from the code under test are silenced.
 Executes BODY in the temporary buffer."
   `(let ((temp-buffer (generate-new-buffer
                        ;; this must NOT start with a space, otherwise
@@ -16,7 +26,8 @@ Executes BODY in the temporary buffer."
                        "*temp*")))
      (unwind-protect
          (with-current-buffer temp-buffer
-           ,@body)
+           (with-silent-messages
+            ,@body))
        (kill-buffer temp-buffer))))
 
 (defmacro with-undo-propose-test (initial &rest body)
@@ -167,26 +178,28 @@ bound to `orig-buf'."
   "Opening undo-propose on a buffer with no undo history sets the snapshot flag."
   (let ((buf (generate-new-buffer "*ro-test*")))
     (unwind-protect
-        (with-current-buffer buf
-          (setq buffer-undo-list t)
-          (undo-propose)
-          (should undo-propose-read-only-source)
-          (undo-propose-cancel))
+        (with-silent-messages
+         (with-current-buffer buf
+           (setq buffer-undo-list t)
+           (undo-propose)
+           (should undo-propose-read-only-source)
+           (undo-propose-cancel)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (ert-deftest undo-propose-readonly-source-allows-undo-in-propose ()
   "In snapshot mode the propose buffer has its own undo history."
   (let ((buf (generate-new-buffer "*ro-test*")))
     (unwind-protect
-        (with-current-buffer buf
-          (setq buffer-undo-list t)
-          (undo-propose)
-          (let ((inhibit-read-only t))
-            (insert "typed in propose")
-            (undo-boundary))
-          (call-interactively (command-remapping 'undo))
-          (should (equal (buffer-string) ""))
-          (undo-propose-cancel))
+        (with-silent-messages
+         (with-current-buffer buf
+           (setq buffer-undo-list t)
+           (undo-propose)
+           (let ((inhibit-read-only t))
+             (insert "typed in propose")
+             (undo-boundary))
+           (call-interactively (command-remapping 'undo))
+           (should (equal (buffer-string) ""))
+           (undo-propose-cancel)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 ;;; org-clock marker integration (existing test, kept for regression)
@@ -230,23 +243,24 @@ like) must not error and leave the temp buffer empty."
         (undo-propose-tests--hook-context nil))
     (add-hook 'c-mode-hook #'undo-propose-tests--record-file-name)
     (unwind-protect
-        (let ((buf (find-file-noselect file)))
-          (unwind-protect
-              (with-current-buffer buf
-                (goto-char (point-min))
-                (insert "/* edit */\n")
-                (setq undo-propose-tests--hook-context nil)
-                (undo-propose)
-                (should (equal (buffer-string)
-                               "/* edit */\nint main() { return 0; }\n"))
-                (should (equal undo-propose-tests--hook-context
-                               (list (cons (buffer-name) file))))
-                ;; the let-binding must not leak past mode setup
-                (should-not (buffer-file-name))
-                (undo-propose-cancel))
-            (when (buffer-live-p buf)
-              (with-current-buffer buf (set-buffer-modified-p nil))
-              (kill-buffer buf))))
+        (with-silent-messages
+         (let ((buf (find-file-noselect file)))
+           (unwind-protect
+               (with-current-buffer buf
+                 (goto-char (point-min))
+                 (insert "/* edit */\n")
+                 (setq undo-propose-tests--hook-context nil)
+                 (undo-propose)
+                 (should (equal (buffer-string)
+                                "/* edit */\nint main() { return 0; }\n"))
+                 (should (equal undo-propose-tests--hook-context
+                                (list (cons (buffer-name) file))))
+                 ;; the let-binding must not leak past mode setup
+                 (should-not (buffer-file-name))
+                 (undo-propose-cancel))
+             (when (buffer-live-p buf)
+               (with-current-buffer buf (set-buffer-modified-p nil))
+               (kill-buffer buf)))))
       (remove-hook 'c-mode-hook #'undo-propose-tests--record-file-name)
       (delete-file file))))
 
