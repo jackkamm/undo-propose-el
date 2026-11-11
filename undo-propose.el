@@ -2,7 +2,7 @@
 
 ;; Author: Jack Kamm
 ;; Maintainer: Jack Kamm
-;; Version: 5.0.1
+;; Version: 5.0.2
 ;; Package-Requires: ((emacs "29.1") (transient "0.3.0"))
 ;; Homepage: https://github.com/jackkamm/undo-propose.el
 ;; Fork-page: https://github.com/yuravg/undo-propose-el
@@ -111,9 +111,20 @@ If already inside an `undo-propose' buffer, this will simply call `undo'."
                        (concat "*Undo Propose: "
                                (buffer-name) "*"))))
       (pop-to-buffer tmp-buffer)
-      (if no-undo-history
-          (special-mode)
-        (funcall mode))
+      ;; Major-mode hooks assume `buffer-file-name' is set;
+      ;; the temp buffer has none, so let-bind the parent's value.
+      ;; A hook error must not abort here or the buffer stays empty.
+      (let ((buffer-file-name (buffer-file-name orig-buffer))
+            (buffer-file-truename (buffer-local-value
+                                   'buffer-file-truename orig-buffer)))
+        (condition-case err
+            (if no-undo-history
+                (special-mode)
+              (funcall mode))
+          (error
+           (undo-propose--message
+            (format "Ignored error in mode hooks: %s"
+                    (error-message-string err))))))
       (let ((inhibit-read-only t))
         (insert-buffer-substring orig-buffer 1 (1+ (buffer-size orig-buffer)))
         (goto-char pos))

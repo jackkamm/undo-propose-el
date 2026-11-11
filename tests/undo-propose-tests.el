@@ -206,6 +206,70 @@ bound to `orig-buf'."
    (undo-propose-commit)
    (org-clock-out)))
 
+;;; major-mode hooks in the temp buffer
+
+(defvar undo-propose-tests--hook-context nil
+  "Records (BUFFER-NAME . FILE-NAME) at major-mode-hook time.")
+
+(defun undo-propose-tests--record-file-name ()
+  "Record the hook context for the file-name test."
+  (push (cons (buffer-name) buffer-file-name)
+        undo-propose-tests--hook-context))
+
+(defun undo-propose-tests--signal-error ()
+  "Signal an error to exercise the mode-hook error handler."
+  (error "undo-propose-tests boom"))
+
+(ert-deftest undo-propose-mode-hook-sees-parent-file-name ()
+  "Hooks in the temp buffer see the parent's `buffer-file-name'.
+Hooks that parse the file name (compile-command setup and the
+like) must not error and leave the temp buffer empty."
+  (require 'cc-mode)
+  (let ((file (make-temp-file "undo-propose-test" nil ".c"
+                              "int main() { return 0; }\n"))
+        (undo-propose-tests--hook-context nil))
+    (add-hook 'c-mode-hook #'undo-propose-tests--record-file-name)
+    (unwind-protect
+        (let ((buf (find-file-noselect file)))
+          (unwind-protect
+              (with-current-buffer buf
+                (goto-char (point-min))
+                (insert "/* edit */\n")
+                (setq undo-propose-tests--hook-context nil)
+                (undo-propose)
+                (should (equal (buffer-string)
+                               "/* edit */\nint main() { return 0; }\n"))
+                (should (equal undo-propose-tests--hook-context
+                               (list (cons (buffer-name) file))))
+                ;; the let-binding must not leak past mode setup
+                (should-not (buffer-file-name))
+                (undo-propose-cancel))
+            (when (buffer-live-p buf)
+              (with-current-buffer buf (set-buffer-modified-p nil))
+              (kill-buffer buf))))
+      (remove-hook 'c-mode-hook #'undo-propose-tests--record-file-name)
+      (delete-file file))))
+
+(ert-deftest undo-propose-mode-hook-error-populates-buffer ()
+  "A mode-hook error does not leave the temp buffer empty.
+The error is reported and the undo-propose session still opens
+with the parent's content and working keybindings."
+  (with-undoable-temp-buffer
+   (text-mode)
+   (insert "hello")
+   (undo-boundary)
+   ;; install the failing hook only now, so setting up the parent
+   ;; buffer above is not affected by it
+   (add-hook 'text-mode-hook #'undo-propose-tests--signal-error)
+   (unwind-protect
+       (progn
+         (undo-propose)
+         (should (equal (buffer-string) "hello"))
+         (should (bound-and-true-p undo-propose-mode))
+         (should undo-propose-parent)
+         (undo-propose-cancel))
+     (remove-hook 'text-mode-hook #'undo-propose-tests--signal-error))))
+
 (provide 'undo-propose-tests)
 
 ;;; undo-propose-tests.el ends here
